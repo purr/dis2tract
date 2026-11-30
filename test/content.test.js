@@ -2278,6 +2278,14 @@ test('background: an adult mark counts only on the item the tab\'s address names
   // the chunk that completes the marked tag, and all after it, never reach the page
   assert.deepEqual(await answer(page, '<p>header</p><shreddit-post id="t3_abc" post-title="a > b" ', 'score="5" nsfw="">', '<img src="https://i.redd.it/x.jpg">'), { sent: PORN('reddit'), page: '<p>header</p><shreddit-post id="t3_abc" post-title="a > b" ' });
   assert.deepEqual((await answer({ ...page, address: 'https://old.reddit.com/r/pics/comments/abc/cats/' }, '<div class=" thing id-t3_abc odd link over18 " id="thing_t3_abc" data-fullname="t3_abc">')).sent, PORN('reddit'));
+  // a text post its author marked 18+ (drugs, medicine) in a community that is not adult shows no picture: it passes.
+  // in an adult community the community's mark still catches it (r/Nootropics t3_15qssqd, seen live 2026-11-30)
+  const story = '<shreddit-post id="t3_abc" post-type="text" subreddit-prefixed-name="r/pics" nsfw="">';
+  assert.deepEqual(await answer(page, story), { sent: [], page: story });
+  assert.deepEqual((await answer(page, '<shreddit-post id="t3_abc" post-type="text" nsfw="" subreddit-nsfw="">')).sent, PORN('reddit'));
+  assert.deepEqual((await answer(page, '<shreddit-post id="t3_abc" post-type="image" nsfw="">')).sent, PORN('reddit'));
+  const oldStory = '<div class=" thing id-t3_abc over18 odd link self" id="thing_t3_abc" data-fullname="t3_abc">';
+  assert.deepEqual(await answer({ ...page, address: 'https://old.reddit.com/r/pics/comments/abc/cats/' }, oldStory), { sent: [], page: oldStory });
   // a subreddit by its community mark, not by a marked post in it; search names no item and is not read at all
   const sub = { ...page, address: 'https://www.reddit.com/r/pics/' };
   assert.deepEqual((await answer(sub, '<shreddit-post id="t3_a" subreddit-prefixed-name="r/pics" nsfw="">')).sent, []);

@@ -351,7 +351,10 @@ function blueskyMarked(text, { actor, rkey }) {
 // subreddit-nsfw (xta and surfsense 2026-10-22, mkornreich/old_reddit's probe 2026-10-29); before that a post of an
 // adult community carried only nsfw, and the community's own flag sits in <reddit-page-data>, after a listing's posts
 // (saved pages, 2024-12 and 2025-08). old reddit's over18 class on a post means its own flag or its subreddit's (r2
-// link.py), and its subreddit pages carry no mark of their own
+// link.py), and its subreddit pages carry no mark of their own. a text post's own mark counts for nothing: authors
+// mark drug and medical talk 18+ too (r/Nootropics t3_15qssqd, post-type="text", seen live 2026-11-30), and text shows
+// no picture; in an adult community the community's mark still counts. old reddit's over18 cannot tell the two apart,
+// so its text posts ("self" class) pass
 function redditItem(u) {
   if (!/(^|\.)reddit\.com$/.test(u.hostname)) return null;
   const post = /\/comments\/([a-z0-9]+)|^\/gallery\/([a-z0-9]+)/i.exec(u.pathname);
@@ -383,11 +386,11 @@ const on = (attrs, name) => name in attrs && attrs[name] !== 'false';
 // a tag's verdict on the item: true (marked), false (unmarked, by the item's own tag or data), undefined (not decided).
 // a post of the subreddit without the community mark decides nothing: the 2025 posts did not carry it
 function redditMark({ name, attrs }, { post, sub }) {
-  if (name === 'shreddit-post' && post && attrs.id === post) return on(attrs, 'nsfw') || on(attrs, 'subreddit-nsfw');
+  if (name === 'shreddit-post' && post && attrs.id === post) return on(attrs, 'subreddit-nsfw') || (on(attrs, 'nsfw') && attrs['post-type'] !== 'text');
   if (name === 'shreddit-post' && sub && attrs['subreddit-prefixed-name']?.toLowerCase() === sub && on(attrs, 'subreddit-nsfw')) return true;
   const page = name === 'reddit-page-data' && sub ? json((attrs.data ?? '').replaceAll('&quot;', '"'))?.subreddit : null;
   if (page && page.prefixedName?.toLowerCase() === sub) return page.isNsfw === true;
-  if (name === 'div' && post && attrs['data-fullname'] === post) return /(?:^|\s)over18(?:\s|$)/.test(attrs.class ?? '');
+  if (name === 'div' && post && attrs['data-fullname'] === post) return /(?:^|\s)over18(?:\s|$)/.test(attrs.class ?? '') && !/(?:^|\s)self(?:\s|$)/.test(attrs.class ?? '');
   return undefined;
 }
 

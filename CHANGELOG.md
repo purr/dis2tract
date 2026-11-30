@@ -2,6 +2,10 @@
 
 newest first. each version's section becomes its github release notes.
 
+## 0.8.6
+
+- reddit text posts their author tagged nsfw (drug or medical talk, say) open again outside adult communities; text posts in adult communities and nsfw pictures and videos still go to the roast page
+
 ## 0.8.5
 
 - youtube videos you watch are no longer cut: one that played 2 minutes (or nearly to its end) starts a new count in a row, and one opened from the unlocked home feed plays on when the unlock runs out. clicking through videos every few seconds still stops at the 5th
