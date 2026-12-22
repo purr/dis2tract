@@ -18,6 +18,7 @@
   // the block screen over it for a moment, pausing its video and leaving fullscreen
   const coverEarly = Boolean(stale) || document.readyState === 'loading';
   const TRAIL = `trail:${siteId}`; // this site's run of items, kept a minute so a reload or new tab continues it
+  const TRAIL_MS = 60_000;
   const PASS = 'dis2tract:pass'; // sessionStorage mark: this load is the reload after a stop, let it through
   const STOPPED = 'data-dis2tract-stopped'; // on <html>: an instance stopped this load, so the site's page is not here
   // add-on policy 6.3.2: nothing from a private window is stored. its run of items lives in background.js's memory
@@ -51,7 +52,7 @@
   let feedLabel = ''; // which feed, for the block screen
   let feedAt = 0; // the last moment the url was still a feed
   let feedPassed = false; // background.js reported a feed address passed through between two looks
-  let traversed = false; // the url change came from back/forward
+  let historyTrail = null; // the run to resume if back or forward returns to it
   let held = false; // the site's autoplay brought this item: no player starts until the next input
   let picked = false; // a long-form video the user picked: no carry, their own loops, a run only when skimmed (sites.js)
   let watched = 0; // ms the picked video on this url played
@@ -65,6 +66,7 @@
   let undone = null; // the url the switched-off tweaks were taken back on
   let tweakTries = 0;
   const chain = []; // distinct items viewed in a row, oldest first
+  const chainPosition = () => chain.indexOf(key) + 1; // earlier items stay open without refunding swipes
   let scrolled = 0; // screens scrolled down on this url, each step measured against the window height at that moment
   const scrolledOn = new Map(); // per url, so coming back to a page resumes its budget
   const moreOn = new Map(); // per url, the screens keep scrolling added to its budget
@@ -638,10 +640,48 @@
 
   // where this site's run of items stands, and how much of this page's scroll budget is used, for a reload or a new
   // tab within a minute. a private window's goes to background.js's memory instead (PRIVATE)
-  function saveTrail() {
-    const value = { chain: [...chain], inFeed, feedKey, feedLabel, at: Date.now(), scroll: { href, screens: scrolled, more: moreOn.get(href) ?? 0 } };
+  function currentTrail() {
+    return {
+      chain: [...chain], key, inFeed, feedKey, feedLabel, at: Date.now(),
+      scroll: { href, screens: scrolled, more: moreOn.get(href) ?? 0 },
+    };
+  }
+
+  function saveTrail(value = currentTrail()) {
     if (PRIVATE) browser.runtime.sendMessage({ trail: TRAIL, value });
     else browser.storage.local.set({ [TRAIL]: value });
+  }
+
+  // tiktok can replace one history entry on every swipe. back can skip the whole run, or land partway through it.
+  function rememberRun(value) {
+    if (!key && !scrolled) return;
+    // a block restored from the page cache takes priority over another document's run
+    if (!historyTrail || historyTrail.scroll.href === href || (key && blocked())) historyTrail = value ?? currentTrail();
+  }
+
+  async function tabTrail() {
+    try {
+      const trail = await browser.runtime.sendMessage({ getHistoryTrail: siteId });
+      if (trail && Date.now() - trail.at < TRAIL_MS) return trail;
+    } catch (e) {
+      console.error('dis2tract: history not read', e);
+    }
+    return null;
+  }
+
+  function restoreTrail(trail) {
+    chain.splice(0, chain.length, ...trail.chain);
+    const item = trail.key ?? trail.chain.at(-1); // older trails ended at the current item
+    if (trail.inFeed && !picked && item === key && settings.toggles[`${siteId}.${trail.feedKey}`] !== false) {
+      inFeed = true;
+      feedAt = Date.now();
+      [feedKey, feedLabel] = [trail.feedKey, trail.feedLabel];
+    }
+    // steps of a scroll restore before storage answered must not count twice
+    if (trail.scroll?.href === href) {
+      scrolledOn.set(href, Math.max(scrolledOn.get(href) ?? 0, trail.scroll.screens));
+      moreOn.set(href, Math.max(moreOn.get(href) ?? 0, trail.scroll.more));
+    }
   }
 
   // the site's extras (youtube theater mode): tried each tick until done for this url, given up after ~10 s
@@ -668,7 +708,7 @@
   // why this page would be blocked without an unlock, or null
   function blocked() {
     if (inFeed) return 'feed';
-    if (settings.chainLimit && chain.length > settings.chainLimit) return 'chain';
+    if (settings.chainLimit && chainPosition() > settings.chainLimit) return 'chain';
     if (!unlimited && settings.scrollScreens && scrolled >= scrollCap()) return 'scroll';
     return null;
   }
@@ -721,11 +761,15 @@
     location.reload();
   }
 
-  function onUrl() {
+  function onUrl(traversed = false) {
     const u = new URL(location.href);
-    href = u.href.split('#')[0];
+    const nextHref = u.href.split('#')[0];
+    const next = site.itemKey(u);
+    // a profile link can leave the run just as back can
+    if (ready && nextHref !== href && (traversed || !next)) rememberRun();
+    href = nextHref;
     const before = key;
-    key = site.itemKey(u);
+    key = next;
     // the video just left was watched: it played WATCHED_MS, or nearly to its end if shorter. a live stream has no
     // known end and needs the full time
     const watchedOne = picked && key !== before && watched >= Math.min(WATCHED_MS, longest * 800 || WATCHED_MS);
@@ -741,23 +785,21 @@
     }
     tweakTries = 0;
     picked = Boolean(site.picked?.(u));
-    // instagram's /reels/ swaps its url to a random /reels/CODE/ a moment after load: that item is still the
-    // feed. back/forward is the user leaving, so an item reached that way is a real page. a picked video (a
-    // youtube watch page) is never carried: as the feed it was cut, an hour-long video included, when the unlock ran out
-    inFeed = Boolean(feed) || (!traversed && !picked && (inFeed || feedPassed) && key !== null && Date.now() - feedAt < 3000);
+    // a feed can swap its address to a video. a picked youtube watch page is never carried.
+    const carry = (inFeed && before === key) || ((inFeed || feedPassed) && Date.now() - feedAt < 3000);
+    inFeed = Boolean(feed) || (!traversed && !picked && key !== null && carry);
     feedPassed = false;
-    traversed = false;
     unlimited = conversation(u) || site.free(u);
-    // back to an earlier item steps out of the chain instead of growing it, so the back button escapes a block.
-    // a video watched ends the run, as a search or a profile does: long videos one after another are no doomscroll,
-    // skimming one after another (a click through the recommendations every few seconds) is
+    // a watched video ends the run, as a search or profile does. only history can resume the old run.
     if (!key || watchedOne) chain.length = 0;
-    const seen = key ? chain.indexOf(key) : -1;
-    if (seen !== -1) chain.length = seen + 1;
-    else if (key) {
-      chain.push(key);
-      // past the highest possible limit the verdict is the same, and the whole run is written on every url change
-      if (chain.length > LIMITS.chainLimit[1] + 1) chain.shift();
+    if (watchedOne || (!traversed && key && key !== before)) historyTrail = null;
+    if (traversed && historyTrail) {
+      const returning = key ? historyTrail.chain.includes(key) : href === historyTrail.scroll.href;
+      if (returning) restoreTrail(historyTrail);
+    }
+    if (key && !chain.includes(key)) {
+      // keep the first items in place, or a long run moves blocked items under the limit
+      chain[Math.min(chain.length, LIMITS.chainLimit[1])] = key;
     }
     scrolled = scrolledOn.get(href) ?? 0;
     if (ready) saveTrail();
@@ -804,15 +846,19 @@
   // popstate too, with the page unchanged: counting it left the flag up and cancelled the next feed carry
   window.addEventListener('popstate', () => {
     if (location.href.split('#')[0] === href) return;
-    traversed = true;
-    onUrl();
+    onUrl(true);
   }, true);
   // another tab, another app or a locked screen pauses the unlock's minutes
   document.addEventListener('visibilitychange', () => evaluate());
   // closing or leaving the tab saves the minutes spent, and where this site's run and this page's budget stand
   window.addEventListener('pagehide', () => {
     stopSpending(true);
-    if (ready) saveTrail();
+    if (!ready) return;
+    const value = currentTrail();
+    saveTrail(value);
+    rememberRun(value);
+    // a profile can overwrite the site's trail on the way forward. keep the run in this tab too.
+    if (historyTrail) browser.runtime.sendMessage({ historyTrail: { ...historyTrail, at: value.at }, site: siteId });
   });
   for (const type of ['pointerdown', 'wheel', 'touchmove', 'keydown']) {
     window.addEventListener(type, () => {
@@ -898,7 +944,12 @@
   window.addEventListener('pageshow', async (e) => {
     if (!e.persisted) return;
     const keys = ['recent', 'spent', 'usage', 'unlockBan', 'theme', 'settings', 'unlocks', 'pending'];
-    const stored = await browser.storage.local.get(keys);
+    const [stored, previous] = await Promise.all([browser.storage.local.get(keys), tabTrail()]);
+    if (previous) {
+      historyTrail = previous;
+      // extend the cached run only if it continued in another document. the same video can start a different run.
+      if (key && chain.every((id, i) => previous.chain[i] === id)) chain.push(...previous.chain.slice(chain.length));
+    }
     onStorage(Object.fromEntries(keys.map((k) => [k, { newValue: stored[k] }])), 'local');
   });
 
@@ -915,7 +966,7 @@
       feedAt = Date.now();
       feedPassed = true;
       // already looked at the item it jumped to: that item is the feed
-      if (now === href && key !== null && !traversed) inFeed = true;
+      if (now === href && key !== null && !picked) inFeed = true;
     }
     if (now !== href) onUrl();
     else evaluate();
@@ -963,11 +1014,15 @@
     root.setAttribute(STOPPED, '');
   }
   stopped = root.hasAttribute(STOPPED);
+  const navigation = performance.getEntriesByType('navigation')[0]?.type;
+  const returning = navigation === 'back_forward' || navigation === 'reload';
   Promise.all([
     loadSettings(),
     browser.storage.local.get(['unlocks', 'spent', 'usage', 'theme', 'unlockBan', 'pending', 'recent', TRAIL]),
     PRIVATE && browser.runtime.sendMessage({ getTrail: TRAIL }).catch((e) => console.error('dis2tract: private run of items not read', e)),
-  ]).then(([s, stored, kept]) => {
+    // an intervening page such as subscriptions must keep the run for the trip back
+    (returning || !key) && tabTrail(),
+  ]).then(([s, stored, kept, previous]) => {
     settings = s;
     // a reload or a new tab within a minute continues the run of items, the feed this item was carried from and
     // this page's scroll budget. a private window's own run is in background.js; one from a normal window counts too
@@ -975,21 +1030,10 @@
     // a link followed from another site (a search engine's results) starts a new run, as the block screen's search
     // does. only on a fresh navigation: firefox sends a tab's first referrer again on reload and keeps it across
     // pushState (whatwg/html#6813), so the referrer alone would make a reload a way out of a chain block
-    const elsewhere = performance.getEntriesByType('navigation')[0]?.type === 'navigate'
+    const elsewhere = navigation === 'navigate'
       && Boolean(document.referrer) && siteFor(new URL(document.referrer).hostname) !== siteId;
-    if (trail && !elsewhere && Date.now() - trail.at < 60_000) {
-      chain.splice(0, chain.length, ...trail.chain);
-      if (trail.inFeed && trail.chain.at(-1) === key) {
-        inFeed = true;
-        feedAt = Date.now();
-        [feedKey, feedLabel] = [trail.feedKey, trail.feedLabel];
-      }
-      // the larger of the two: steps of a scroll restore counted before storage answered are not counted twice
-      if (trail.scroll?.href === href) {
-        scrolledOn.set(href, Math.max(scrolledOn.get(href) ?? 0, trail.scroll.screens));
-        moreOn.set(href, trail.scroll.more);
-      }
-    }
+    if (trail && !elsewhere && Date.now() - trail.at < TRAIL_MS) restoreTrail(trail);
+    if (previous) historyTrail = previous;
     // older versions stored an object here; anything but a list means no unlocks
     unlocks = Array.isArray(stored.unlocks) ? stored.unlocks : [];
     spent = stored.spent ?? spent;
@@ -1000,7 +1044,7 @@
     recent = Array.isArray(stored.recent) ? stored.recent : [];
     ready = true;
     if (overlay) overlay.dataset.state = ''; // stale, rebuilt in place below
-    onUrl(); // again: the first pass judged the url with default settings, and a feed may be switched off
+    onUrl(returning && Boolean(historyTrail)); // the first pass used defaults, and a feed may be switched off
     booted = true;
 
     // single-page apps change the url without a load; polling catches every router.

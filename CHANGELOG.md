@@ -2,6 +2,10 @@
 
 newest first. each version's section becomes its github release notes.
 
+## 0.8.7
+
+- back and forward keep the count on all nine sites. by default, the fifth different post or video stays blocked, even when back skips several tiktok videos or you go back between replies.
+
 ## 0.8.6
 
 - reddit text posts their author tagged nsfw (drug or medical talk, say) open again outside adult communities; text posts in adult communities and nsfw pictures and videos still go to the roast page

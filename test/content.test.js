@@ -371,6 +371,196 @@ test('the 5th different short in a row is blocked; the back button steps out', a
   assert.equal(t.reason(), null, 'a profile resets the chain');
 });
 
+test('tiktok: back can skip several swipes, forward still stops at the fifth video', async () => {
+  const profile = 'https://www.tiktok.com/@someone';
+  const video = (n) => `${profile}/video/${n}`;
+  const t = boot(profile);
+  await settle();
+  for (let n = 1; n <= 5; n++) t.nav(video(n));
+  assert.equal(t.reason(), 'chain');
+  // the site can replace the current address on each swipe, leaving just one history entry
+  for (const previous of [profile, video(1), video(4), profile]) {
+    t.back(previous);
+    assert.equal(t.reason(), null, previous);
+    t.back(video(5)); // forward fires the same popstate
+    assert.equal(t.reason(), 'chain', 'forward from ' + previous);
+    assert.equal(t.play().paused, true);
+  }
+  t.nav(video(6));
+  assert.equal(t.reason(), 'chain', 'another swipe');
+  t.back(profile);
+  t.nav(video(5));
+  assert.equal(t.reason(), null, 'choosing a video from the profile starts a new run');
+  t.back(profile);
+  t.back(video(5));
+  assert.equal(t.reason(), null, 'forward remembers the new choice');
+});
+
+test('going back before the limit does not refund swipes', async () => {
+  const t = boot('https://www.tiktok.com/@someone/video/9');
+  await settle();
+  t.nav('/@someone');
+  for (let n = 1; n <= 4; n++) t.nav(`/@someone/video/${n}`);
+  t.back('/@someone');
+  t.back('/@someone/video/9');
+  assert.equal(t.reason(), null, 'a video from before the profile');
+  t.back('/@someone');
+  t.back('/@someone/video/4');
+  assert.equal(t.reason(), null);
+  t.nav('/@someone/video/5');
+  assert.equal(t.reason(), 'chain');
+  t.back('/@someone/video/1');
+  assert.equal(t.reason(), null);
+  t.nav('/@someone/video/6');
+  assert.equal(t.reason(), 'chain', 'a different swipe from the first video');
+  t.back('/@someone');
+  t.nav('/@someone?lang=en');
+  t.back('/@someone/video/6');
+  assert.equal(t.reason(), 'chain', 'a profile updating its address does not start a new run');
+});
+
+test('back from a profile link resumes the videos that led to it', async () => {
+  const t = boot('https://www.tiktok.com/@someone/video/1');
+  await settle();
+  for (let n = 2; n <= 4; n++) t.nav(`/@someone/video/${n}`);
+  t.nav('/@someone');
+  t.back('/@someone/video/4');
+  assert.equal(t.reason(), null);
+  t.nav('/@someone/video/5');
+  assert.equal(t.reason(), 'chain');
+});
+
+// full loads and restores in one tab share storage, a clock and the background page's history messages
+function historyTab() {
+  let current;
+  let saved;
+  return async (url, type = 'navigate') => {
+    const now = current?.clock.now ?? NOON;
+    for (const f of current?.win.listeners.pagehide ?? []) f({});
+    if (typeof url !== 'string') {
+      Object.assign(url.data, current.data);
+      current = url;
+      current.clock.now = now;
+      for (const f of current.win.listeners.pageshow) await f({ persisted: true });
+      return current;
+    }
+    current = boot(url, current?.data, (doc, root, browser) => {
+      doc.navigationType = type;
+      browser.runtime.sendMessage = async (message) => {
+        if (message?.historyTrail) saved = structuredClone(message);
+        if (saved && message?.getHistoryTrail === saved.site) return saved.historyTrail;
+      };
+    });
+    current.clock.now = now;
+    await settle();
+    return current;
+  };
+}
+
+test('forward still blocks when the browser loads both history entries again', async () => {
+  const profile = 'https://www.tiktok.com/@someone';
+  const load = historyTab();
+  const first = await load(`${profile}/video/1`);
+  let t = await load(`${profile}/video/2`);
+  for (let n = 3; n <= 5; n++) t.nav(`${profile}/video/${n}`);
+  assert.equal(t.reason(), 'chain');
+  t = await load(profile, 'back_forward');
+  assert.equal(t.reason(), null, 'back to the profile');
+  t.clock.now += 61_000;
+  t = await load(`${profile}/video/5`, 'back_forward');
+  assert.equal(t.reason(), 'chain', 'forward to the video');
+  t = await load(first);
+  assert.equal(t.reason(), null, 'back to the cached first video');
+  t = await load(`${profile}/video/5`, 'back_forward');
+  assert.equal(t.reason(), 'chain', 'forward after a cached page');
+  t.back('/@someone/video/1');
+  t = await load(`${profile}/video/1`, 'reload');
+  assert.equal(t.reason(), null, 'the first video is still allowed');
+  t.nav('/@someone/video/6');
+  assert.equal(t.reason(), 'chain', 'a reload while back on the first video keeps the count');
+});
+
+test('scrolling on subscriptions does not erase the shorts count on back', async () => {
+  const load = historyTab();
+  const t = await load('https://www.youtube.com/shorts/1');
+  for (let n = 2; n <= 5; n++) t.nav(`/shorts/${n}`);
+  assert.equal(t.reason(), 'chain');
+  const subscriptions = await load('https://www.youtube.com/feed/subscriptions');
+  subscriptions.scroll(0);
+  subscriptions.scroll(500);
+  const back = await load('https://www.youtube.com/shorts/5', 'back_forward');
+  assert.equal(back.reason(), 'chain');
+});
+
+test('another video in the tab does not lift a cached feed block', async () => {
+  const load = historyTab();
+  const feed = await load('https://www.tiktok.com/@someone');
+  feed.nav('/foryou');
+  feed.nav('/@someone/video/1');
+  assert.equal(feed.reason(), 'feed');
+  await load('https://www.tiktok.com/@someone/video/2');
+  await load(feed);
+  assert.equal(feed.reason(), 'feed');
+  feed.back('/@someone');
+  assert.equal(feed.reason(), null);
+  feed.clock.now += 4000;
+  feed.back('/@someone/video/1');
+  assert.equal(feed.reason(), 'feed', 'forward restores the cached feed too');
+});
+
+test('back and forward after a cached block keep its count across documents', async () => {
+  const load = historyTab();
+  const t = await load('https://www.tiktok.com/@someone');
+  for (let n = 1; n <= 5; n++) t.nav(`/@someone/video/${n}`);
+  const other = await load('https://www.tiktok.com/@other');
+  other.nav('/@other/video/7');
+  await load(t);
+  assert.equal(t.reason(), 'chain');
+  t.back('/@someone');
+  assert.equal(t.reason(), null);
+  t.back('/@someone/video/5');
+  assert.equal(t.reason(), 'chain', 'forward after the other run');
+});
+
+test('a new document after going back still counts as the next swipe', async () => {
+  const load = historyTab();
+  const t = await load('https://www.tiktok.com/@someone/video/1');
+  for (let n = 2; n <= 5; n++) t.nav(`/@someone/video/${n}`);
+  t.back('/@someone/video/1');
+  assert.equal(t.reason(), null);
+  const next = await load('https://www.tiktok.com/@someone/video/6');
+  assert.equal(next.reason(), 'chain');
+});
+
+test('a fresh choice of the same video does not change its earlier cached entry', async () => {
+  const load = historyTab();
+  const earlier = await load('https://www.tiktok.com/@someone/video/1');
+  for (let n = 2; n <= 5; n++) earlier.nav(`/@someone/video/${n}`);
+  assert.equal(earlier.reason(), 'chain');
+  const profile = await load('https://www.tiktok.com/@someone');
+  profile.nav('/@someone/video/5');
+  assert.equal(profile.reason(), null);
+  await load(earlier);
+  assert.equal(earlier.reason(), 'chain');
+});
+
+test('forward to a feed that changed its address to a video restores the feed block', async () => {
+  const t = boot('https://www.tiktok.com/@someone');
+  await settle();
+  t.nav('/foryou');
+  t.nav('/@someone/video/1');
+  assert.equal(t.reason(), 'feed');
+  t.back('/@someone');
+  assert.equal(t.reason(), null);
+  t.clock.now += 5000;
+  t.back('/@someone/video/1');
+  assert.equal(t.reason(), 'feed');
+  t.back('/@someone');
+  await t.setStorage({ settings: { version: 2, toggles: { 'tiktok.foryou': false } } });
+  t.back('/@someone/video/1');
+  assert.equal(t.reason(), null, 'the feed was switched off while away');
+});
+
 test('youtube videos: skimmed ones count in a row, a watched one ends the run; none is the feed it was opened from', async () => {
   const results = 'https://www.youtube.com/results?search_query=cats';
   // a click on a video that plays for ms, then is left paused
@@ -784,6 +974,9 @@ test('a feed address the page passed through between two looks still makes its i
   assert.equal(late.reason(), null);
   late.passed('https://www.instagram.com/reels/');
   assert.equal(late.reason(), 'feed');
+  late.back('/natgeo/');
+  late.back('/reels/C0de/');
+  assert.equal(late.reason(), 'feed', 'forward after a late report');
   const profile = boot('https://www.instagram.com/natgeo/');
   await settle();
   profile.passed('https://www.instagram.com/explore/');
@@ -1588,7 +1781,10 @@ test('past the scroll limit, keep scrolling gives the page another budget after 
   const t = boot('https://www.reddit.com/r/aww/');
   await settle();
   t.scroll(0);
-  for (let top = 500; top <= 12_000; top += 500) t.scroll(top);
+  t.scroll(500);
+  t.back('/user/someone/');
+  t.back('/r/aww/');
+  for (let top = 1000; top <= 12_000; top += 500) t.scroll(top);
   assert.equal(t.reason(), 'scroll');
   t.button('keep scrolling').fire('click');
   t.seconds(9);
@@ -1597,6 +1793,12 @@ test('past the scroll limit, keep scrolling gives the page another budget after 
   assert.equal(t.reason(), null);
   for (let top = 12_500; top < 24_000; top += 500) t.scroll(top);
   assert.equal(t.reason(), null, 'a second full budget');
+  t.nav('/user/someone/');
+  t.back('/r/aww/');
+  assert.equal(t.reason(), null, 'back from a profile link keeps the extra screens');
+  t.back('/user/someone/');
+  t.back('/r/aww/');
+  assert.equal(t.reason(), null, 'forward keeps the extra screens');
   t.scroll(24_000);
   assert.equal(t.reason(), 'scroll');
   assert.ok(t.button('keep scrolling'), 'and the offer again');
@@ -1917,6 +2119,7 @@ test('background: theme pairs become a document_start stylesheet and a storage m
       onHeadersReceived: { addListener() {} },
     },
     tabs: {
+      onRemoved: { addListener: (f) => (on.removed = f) },
       update: (tabId, { url, loadReplace }) => {
         sent.push(loadReplace ? [tabId, url, 'replace'] : [tabId, url]);
         if (Array.isArray(open[tabId])) open[tabId] = [{ frameId: 0, parentFrameId: -1, url: `moz-extension://d2t/${url}` }]; // shown now
@@ -2058,6 +2261,14 @@ test('background: theme pairs become a document_start stylesheet and a storage m
   on.message({ trail: 'trail:youtube', value: { chain: ['a', 'b'], at: NOON } });
   assert.deepEqual(JSON.parse(JSON.stringify(await on.message({ getTrail: 'trail:youtube' }))), { chain: ['a', 'b'], at: NOON });
   assert.equal(await on.message({ getTrail: 'trail:x' }), null);
+  const sender = { tab: { id: 10 } };
+  const historyTrail = { chain: ['a', 'b'], at: NOON };
+  on.message({ historyTrail, site: 'youtube' }, sender);
+  assert.equal(await on.message({ getHistoryTrail: 'youtube' }, sender), historyTrail);
+  assert.equal(await on.message({ getHistoryTrail: 'youtube' }, { tab: { id: 11 } }), null);
+  assert.equal(await on.message({ getHistoryTrail: 'x' }, sender), null);
+  on.removed(10);
+  assert.equal(await on.message({ getHistoryTrail: 'youtube' }, sender), null);
   assert.equal(JSON.stringify(saved), before, 'nothing on disk');
   // time on social media: the time between notes from any tabs under 2 s apart, one writer, each day from zero
   const look = (ms) => {
@@ -2188,7 +2399,7 @@ test('background: an adult mark counts only on the item the tab\'s address names
       onHeadersReceived: { addListener: (f) => headers.push(f) },
       filterResponseData: (id) => (streams[id] = { written: [], write(d) { this.written.push(d); }, close() { this.closed = true; } }),
     },
-    tabs: { get: async (tabId) => ({ url: addresses[tabId] }), update: (tabId, props) => sent.push([tabId, props]), query: async () => [] },
+    tabs: { onRemoved: { addListener() {} }, get: async (tabId) => ({ url: addresses[tabId] }), update: (tabId, props) => sent.push([tabId, props]), query: async () => [] },
     browserAction: { onClicked: { addListener() {} } },
     storage: { local: { get: async () => ({}), set: async () => {} }, onChanged: { addListener: (f) => changed.push(f) } },
   };

@@ -129,7 +129,15 @@ browser.runtime.onMessage.addListener((message, sender) => {
   else if (message === 'use') countUse();
   else if (message?.trail) privateTrails.set(message.trail, message.value);
   else if (message?.getTrail) return Promise.resolve(privateTrails.get(message.getTrail) ?? null);
+  else if (message?.historyTrail) historyTrails.set(sender.tab.id, message);
+  else if (message?.getHistoryTrail) {
+    const saved = historyTrails.get(sender.tab.id);
+    return Promise.resolve(saved?.site === message.getHistoryTrail ? saved.historyTrail : null);
+  }
 });
+// one run per tab, in memory only, for back/forward without the page cache
+const historyTrails = new Map();
+browser.tabs.onRemoved.addListener((id) => historyTrails.delete(id));
 // a private window's run of items (trail:<site> in content.js) lives here, in memory only: storage.local is on disk
 // for good, and what was watched in a private window must not outlive it
 const privateTrails = new Map();

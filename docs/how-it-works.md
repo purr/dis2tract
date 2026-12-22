@@ -7,7 +7,7 @@
 | a feed | the block screen: search, `@name` for a profile, links to your profile, messages and notifications, and one question with something better to do. opened from scratch, the site stops loading at once, so none of it runs behind the block. logged out, the front page of instagram, facebook and linkedin is their log-in form, blocked as the home feed, so their block screen links "log in" |
 | search results you typed, a profile, messages | allowed, with no scroll limit: you opened them on purpose. hashtag pages and searches the site opens from a link (x's trends, hashtags and cashtags, threads' tags) are the site's pick, so they keep the scroll limit, and so does bluesky's explore page |
 | any other page | allowed, until you scroll 12 screens deep. then "keep scrolling" gives that page 12 more screens after a 10-second wait, as often as you like |
-| a single video or post | allowed. 4 different ones in a row are fine, the 5th is blocked. back steps out again; a profile or a search starts a new count |
+| a single video or post | the first 4 different posts in a row open. back lets you revisit them, and forward still stops at the 5th. choosing a post from a profile or search results starts a new count |
 | a site on the nsfw list | never loads: a page roasts you instead, with a meme clip, and says what set it off. no unlock, no switch |
 
 ## porn sites
@@ -37,6 +37,7 @@ youtube videos (the watch page) count in a row only when skimmed: one that playe
 ## no easy way out
 
 - a reload or a new tab within a minute keeps your place in the count and on the scroll limit. a link followed from another site (search results) starts a new count.
+- back and forward can skip several videos at once. the tab remembers the last run in memory, so returning to a blocked video brings back its block, even if a feed changed its address to that video.
 - the scroll limit counts screens, so rotating the phone or resizing the window doesn't lift a block.
 - in a private window nothing is stored: the count in a row lives in memory until firefox closes. unlocks, their waits and the day's time are shared with normal windows, so a private window is no way around them.
 - a video opened from a feed within 3 seconds still counts as the feed. instagram's reels tab and youtube's shorts tab jump straight into a random video.
